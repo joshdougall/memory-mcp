@@ -1,7 +1,8 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
-export const CENSUS_CAP = 1000;
+// Headroom over the 1072 titled entries on 2026-12-04; 1000 truncated every nightly census.
+export const CENSUS_CAP = 5000;
 
 export class TruncatedCensusError extends Error {
   constructor(cap) {
