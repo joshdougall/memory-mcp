@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { startEnv } from './helpers/compact-env.js';
-import { connect, census, getEntry, setEntry, health, withDeadline, TruncatedCensusError, DeadlineError } from '../compact/store.js';
+import { connect, census, getEntry, setEntry, health, withDeadline, TruncatedCensusError, DeadlineError, CENSUS_CAP } from '../compact/store.js';
 
 let env, client;
 beforeAll(async () => {
@@ -48,6 +48,22 @@ describe('store', () => {
 
   it('throws when the census hits the cap', async () => {
     await expect(census(client, 1)).rejects.toBeInstanceOf(TruncatedCensusError);
+  });
+
+  it('returns a store larger than the old cap of 1000', async () => {
+    const oldCap = 1000;
+    const count = oldCap + 1;
+    expect(CENSUS_CAP).toBeGreaterThan(count);
+    const results = Array.from({ length: count }, (_, i) => ({ id: `over-cap-${i}` }));
+    const fake = {
+      async callTool({ name, arguments: args }) {
+        expect(name).toBe('memory_list');
+        expect(args.limit).toBe(CENSUS_CAP);
+        expect(args.sort).toBe('updated');
+        return { content: [{ type: 'text', text: JSON.stringify({ count, results }) }] };
+      },
+    };
+    await expect(census(fake)).resolves.toHaveLength(count);
   });
 
   it('returns a typed conflict rather than throwing', async () => {
