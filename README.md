@@ -119,7 +119,7 @@ Copy `.env.example` to `.env` and edit as needed.
 | `MEMORY_MCP_MAX_ENTRIES_WARN` | `1000` | Soft cap — warns on write when exceeded |
 | `MEMORY_MCP_MAX_VERSIONS_PER_ENTRY` | `20` | Max version snapshots per entry |
 | `MEMORY_MCP_OPERATION_ID_TTL_SECONDS` | `604800` | How long an `operation_id` stays recorded for idempotent retries (7 days) |
-| `MEMORY_MCP_MEM_LIMIT` | `256m` | Container memory cap |
+| `MEMORY_MCP_MEM_LIMIT` | `512m` | Container memory cap |
 | `VALKEY_IMAGE` | `valkey/valkey:9.0.3` | Valkey image to use |
 
 ## Auth
