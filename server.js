@@ -5,6 +5,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
 import { createServer } from 'node:http';
+import { isIPv6 } from 'node:net';
 import { timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import Redis from 'ioredis';
@@ -139,6 +140,40 @@ setInterval(refreshGauges, 60_000);
 // ============================================================================
 // AUTH MIDDLEWARE
 // ============================================================================
+
+// The SDK compares complete Host and Origin strings, including ports. Here
+// clients can choose any port, but the name must match exactly. Check raw
+// names so URL normalization cannot turn an alias into a loopback address.
+const extraHosts = (process.env.ALLOWED_HOSTS || '').toLowerCase().split(',').map(s => s.trim()).filter(Boolean);
+const allowedHosts = new Set(['localhost', '127.0.0.1', '[::1]', ...extraHosts]);
+const restrictHost = !AUTH_TOKEN || extraHosts.length > 0;
+
+function validName(name) {
+  return /^[a-z0-9._-]+$/i.test(name)
+    || (name.startsWith('[') && name.endsWith(']') && isIPv6(name.slice(1, -1)));
+}
+
+if (!extraHosts.every(validName)) {
+  throw new Error('ALLOWED_HOSTS expects comma-separated names or IP addresses without ports');
+}
+
+function allowedAuthority(value) {
+  const match = /^(\[[^\]]+\]|[^:]+)(?::([0-9]{1,5}))?$/.exec(value);
+  return !!match && (!match[2] || Number(match[2]) <= 65535) && allowedHosts.has(match[1].toLowerCase());
+}
+
+function checkRequestHeaders(req, res) {
+  const { host, origin } = req.headersDistinct;
+  // Token-authenticated clients may already use a proxy name. Keep that
+  // working without an explicit list, but always validate a browser Origin.
+  const hostOK = host?.length === 1 && (!restrictHost || allowedAuthority(host[0]));
+  const originOK = !origin || (origin.length === 1 && /^https?:\/\//i.test(origin[0])
+    && allowedAuthority(origin[0].slice(origin[0].indexOf('//') + 2)));
+  if (hostOK && originOK) return true;
+  res.writeHead(403, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify({ error: 'Forbidden' }));
+  return false;
+}
 
 function checkAuth(req, res) {
   if (!AUTH_TOKEN) return true;
@@ -880,7 +915,7 @@ const httpServer = createServer(async (req, res) => {
   }
 
   if (req.method === 'POST' && req.url === '/mcp') {
-    if (!checkAuth(req, res)) return;
+    if (!checkRequestHeaders(req, res) || !checkAuth(req, res)) return;
 
     let body = '';
     let bodySize = 0;
