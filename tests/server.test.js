@@ -1,11 +1,12 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { spawn } from 'node:child_process';
+import { request } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import Redis from 'ioredis';
-import { terminateChild } from './helpers/compact-env.js';
+import { freePort, terminateChild } from './helpers/compact-env.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const SERVER_PATH = join(__dirname, '..', 'server.js');
@@ -1566,6 +1567,98 @@ describe('memory-mcp shutdown', () => {
     });
 
     expect(code).toBe(0);
+  });
+});
+
+// Exercise HTTP headers on a real server. Only list the tools, without reading
+// or writing any memories. Node's HTTP client lets us set Host independently
+// of the loopback address used for the connection.
+function postTools(port, headers) {
+  return new Promise((resolve, reject) => {
+    const req = request({
+      hostname: '127.0.0.1', port, path: '/mcp', method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', ...headers },
+    }, res => {
+      res.resume();
+      res.on('end', () => resolve(res.statusCode));
+    });
+    req.on('error', reject);
+    req.end(JSON.stringify({ jsonrpc: '2.0', method: 'tools/list', id: 1 }));
+  });
+}
+
+describe('MCP request headers', () => {
+  async function withServer(config, check) {
+    const port = await freePort();
+    const proc = spawnServer(port, { AUTH_TOKEN: '', ALLOWED_HOSTS: '', ...config });
+    try {
+      await waitReady('http://127.0.0.1:' + port);
+      await check(headers => postTools(port, headers));
+    } finally {
+      await terminateChild(proc);
+    }
+  }
+
+  it('allows loopback hosts on any port and clients without an Origin', async () => {
+    await withServer({}, async post => {
+      for (const Host of ['localhost', 'LOCALHOST:80', '127.0.0.1:65535', '[::1]', '[::1]:4000']) {
+        expect(await post({ Host }), Host).toBe(200);
+      }
+      for (const Origin of ['http://localhost:5173', 'https://127.0.0.1', 'http://[::1]:8080']) {
+        expect(await post({ Origin }), Origin).toBe(200);
+      }
+    });
+  });
+
+  it('refuses an unknown or malformed Host without a token', async () => {
+    await withServer({}, async post => {
+      for (const Host of ['other.invalid:80', 'localhost.invalid', 'localhost:65536', 'localhost:', 'localhost/path', 'user@localhost', '127.1']) {
+        expect(await post({ Host }), Host).toBe(403);
+      }
+      expect(await post({ Host: 'other.invalid', Origin: 'http://localhost' })).toBe(403);
+    });
+  });
+
+  it('validates a supplied Origin independently of Host', async () => {
+    await withServer({}, async post => {
+      for (const Origin of ['https://other.invalid', 'null', '', 'ftp://localhost', 'https://localhost/',
+        'https://localhost?query', 'http://localhost#fragment', 'https://user@localhost',
+        'https://localhost:99999', 'https://localhost, https://localhost']) {
+        expect(await post({ Origin }), Origin).toBe(403);
+      }
+      expect(await post({ Origin: ['http://localhost', 'http://localhost'] })).toBe(403);
+    });
+  });
+
+  it('keeps existing token clients behind proxies working and checks browser origins', async () => {
+    await withServer({ AUTH_TOKEN: 'local-fixture' }, async post => {
+      const headers = { Host: 'proxy.example:8443', Authorization: 'Bearer local-fixture' };
+      expect(await post(headers)).toBe(200);
+      expect(await post({ Host: headers.Host })).toBe(401);
+      expect(await post({ ...headers, Origin: 'https://other.invalid' })).toBe(403);
+    });
+  });
+
+  it('adds exact LAN and proxy names and enforces a configured list with or without auth', async () => {
+    for (const token of ['', 'local-fixture']) {
+      await withServer({ AUTH_TOKEN: token, ALLOWED_HOSTS: ' Proxy.Example, 192.0.2.4 ' }, async post => {
+        const headers = token ? { Authorization: 'Bearer ' + token } : {};
+        expect(await post({ ...headers, Host: 'proxy.example:8443', Origin: 'https://proxy.example' })).toBe(200);
+        expect(await post({ ...headers, Host: '192.0.2.4:8000' })).toBe(200);
+        expect(await post({ ...headers, Host: '[::1]' })).toBe(200);
+        expect(await post({ ...headers, Host: 'other.proxy.example' })).toBe(403);
+        expect(await post({ ...headers, Host: 'proxy.example', Origin: 'https://other.invalid' })).toBe(403);
+      });
+    }
+  });
+
+  it('accepts a listed IPv6 address with or without brackets', async () => {
+    for (const ALLOWED_HOSTS of ['2001:DB8::4', '[2001:db8::4]']) {
+      await withServer({ ALLOWED_HOSTS }, async post => {
+        expect(await post({ Host: '[2001:db8::4]:8000', Origin: 'http://[2001:db8::4]' }), ALLOWED_HOSTS).toBe(200);
+        expect(await post({ Host: '[2001:db8::5]:8000' }), ALLOWED_HOSTS).toBe(403);
+      });
+    }
   });
 });
 

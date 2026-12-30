@@ -1,0 +1,9 @@
+# Keep local credentials, data and worktrees out of the build context.
+*
+!Dockerfile
+!package.json
+!package-lock.json
+!server.js
+!compact/*.js
+!semantic/*.js
+!scripts/*.js

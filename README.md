@@ -15,13 +15,29 @@ Works with any MCP-compatible agent: Claude Code, Cursor, VS Code, and others.
 
 ## Quick start
 
+In a fresh clone, run this in your own terminal. It creates a bearer token for the server and a private copy for your client. Keep both files out of chat and version control.
+
 ```bash
-cp .env.example .env
-# Optional: set MEMORY_MCP_AUTH_TOKEN in .env (see Auth section)
-docker compose up -d
+(
+  set +x
+  set -eu
+  umask 077
+  file="$HOME/.config/memory-mcp/token"
+  if [ -e .env ] || [ -e "$file" ] || [ -n "${MEMORY_MCP_AUTH_TOKEN+x}${MEMORY_MCP_BIND+x}" ]; then
+    echo "Existing memory settings found. See Auth before continuing." >&2
+    exit 1
+  fi
+  mkdir -p "$HOME/.config/memory-mcp"
+  set -C
+  openssl rand -hex 32 > "$file"
+  read -r token < "$file"
+  [ "${#token}" -eq 64 ]
+  printf 'MEMORY_MCP_AUTH_TOKEN=%s\n' "$token" > .env
+  docker compose up -d
+)
 ```
 
-This pulls the pre-built image from GHCR. The MCP server is now available at `http://127.0.0.1:3106/mcp`.
+Compose pulls the pre-built image from GHCR and binds the server to `http://127.0.0.1:3106/mcp`. [Connect a client](#agent-setup) with the same token.
 
 **To build locally instead:**
 
@@ -51,32 +67,23 @@ Then register the MCP server with your agent client:
 
 ### Claude Code
 
+With Claude Code 2.1.327 or newer, run this in your terminal. The [header helper](https://code.claude.com/docs/en/mcp#use-dynamic-headers-for-custom-authentication) reads the file created by the quick start when Claude connects.
+
 ```bash
-# Without auth
-claude mcp add memory --transport http http://127.0.0.1:3106/mcp
-
-# With auth
-claude mcp add memory --transport http http://127.0.0.1:3106/mcp \
-  --header "Authorization: Bearer your-token"
-```
-
-Or add manually to `~/.claude.json`:
-
-```json
+claude mcp add-json --scope user memory - <<'JSON'
 {
-  "mcpServers": {
-    "memory": {
-      "type": "http",
-      "url": "http://127.0.0.1:3106/mcp",
-      "headers": { "Authorization": "Bearer your-token" }
-    }
-  }
+  "type": "http",
+  "url": "http://127.0.0.1:3106/mcp",
+  "headersHelper": "read -r token < \"$HOME/.config/memory-mcp/token\" && printf '{\"Authorization\":\"Bearer %s\"}' \"$token\""
 }
+JSON
 ```
+
+Restart Claude Code and check `/mcp`.
 
 ### Cursor
 
-Add to `~/.cursor/mcp.json` (global) or `.cursor/mcp.json` (project):
+Use your private `~/.cursor/mcp.json`. Keep the token out of project files.
 
 ```json
 {
@@ -91,7 +98,7 @@ Add to `~/.cursor/mcp.json` (global) or `.cursor/mcp.json` (project):
 
 ### VS Code (GitHub Copilot, MCP extension)
 
-Add to `.vscode/mcp.json` in your project:
+In **MCP: Open User Configuration**, add the server to your private user settings. Keep the token out of project files.
 
 ```json
 {
@@ -105,17 +112,18 @@ Add to `.vscode/mcp.json` in your project:
 }
 ```
 
-Omit the `headers` / `Authorization` line in any config if you are not using auth.
+Replace `your-token` locally. Keep client configuration files containing tokens private.
 
 ## Configuration
 
-Copy `.env.example` to `.env` and edit as needed.
+The quick start creates `.env` for you. See `.env.example` for other settings.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `MEMORY_MCP_BIND` | `127.0.0.1` | Interface to bind on. Use `0.0.0.0` only with `AUTH_TOKEN` set. |
 | `MEMORY_MCP_HOST_PORT` | `3106` | Port exposed on the host |
-| `MEMORY_MCP_AUTH_TOKEN` | _(empty)_ | Bearer token for `/mcp`. Empty = no auth. Generate: `openssl rand -hex 32` |
+| `MEMORY_MCP_AUTH_TOKEN` | _(empty)_ | The quick start sets a bearer token for `/mcp`. |
+| `MEMORY_MCP_ALLOWED_HOSTS` | _(empty)_ | Extra hostnames or IP addresses for [Host and Origin](#host-and-origin) checks. |
 | `MEMORY_MCP_MAX_ENTRIES_WARN` | `1000` | Soft cap — warns on write when exceeded |
 | `MEMORY_MCP_MAX_VERSIONS_PER_ENTRY` | `20` | Max version snapshots per entry |
 | `MEMORY_MCP_OPERATION_ID_TTL_SECONDS` | `604800` | How long an `operation_id` stays recorded for idempotent retries (7 days) |
@@ -124,27 +132,21 @@ Copy `.env.example` to `.env` and edit as needed.
 
 ## Auth
 
-By default the server runs unauthenticated. This is safe when bound to loopback (`127.0.0.1`) and accessed only from the local machine.
+The [quick start](#quick-start) enables bearer authentication. An empty `MEMORY_MCP_AUTH_TOKEN` disables it. Keep the token private even when you only listen on loopback.
 
-To enable auth:
+If you already have a server, keep its existing token. If it has none, stop the service and generate a token in your own terminal with `openssl rand -hex 32`. Set `MEMORY_MCP_AUTH_TOKEN` in your private `.env`, give each client the same token and run `docker compose up -d`. The Claude Code helper expects just the token on one line in `~/.config/memory-mcp/token`. Set both files to mode `600`.
 
-```bash
-# Generate a token
-openssl rand -hex 32
+Clients send `Authorization: Bearer <token>` on `POST /mcp`. The token grants access to every memory. Keep the service private and use HTTPS for remote clients.
 
-# Add to .env
-MEMORY_MCP_AUTH_TOKEN=your-generated-token
+### Host and Origin
 
-docker compose up -d
-```
+By default, allowed names are `localhost`, `127.0.0.1` and `[::1]` on any port. To add a proxy or LAN address, set `MEMORY_MCP_ALLOWED_HOSTS=memory.example,192.0.2.4`. Use exact names or addresses, without schemes, wildcards or ports. For a direct Node process, use `AUTH_TOKEN` and `ALLOWED_HOSTS`.
 
-All requests to `POST /mcp` must then include:
+- Without a token, the server checks the Host header against these names.
+- With a token, existing proxy and LAN clients can keep their hostnames. Setting a list also turns on the Host check for these clients.
+- If a client sends an Origin, it must be an HTTP or HTTPS origin with an allowed name, even with a token. Add the browser client's name if it differs from the server's.
 
-```
-Authorization: Bearer <token>
-```
-
-`GET /health` and `GET /metrics` are always unauthenticated.
+`GET /health` and `GET /metrics` remain unauthenticated. Keep them private.
 
 ## Available tools
 
