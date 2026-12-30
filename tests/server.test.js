@@ -1651,6 +1651,15 @@ describe('MCP request headers', () => {
       });
     }
   });
+
+  it('accepts a listed IPv6 address with or without brackets', async () => {
+    for (const ALLOWED_HOSTS of ['2001:DB8::4', '[2001:db8::4]']) {
+      await withServer({ ALLOWED_HOSTS }, async post => {
+        expect(await post({ Host: '[2001:db8::4]:8000', Origin: 'http://[2001:db8::4]' }), ALLOWED_HOSTS).toBe(200);
+        expect(await post({ Host: '[2001:db8::5]:8000' }), ALLOWED_HOSTS).toBe(403);
+      });
+    }
+  });
 });
 
 // ============================================================================

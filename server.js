@@ -144,7 +144,8 @@ setInterval(refreshGauges, 60_000);
 // The SDK compares complete Host and Origin strings, including ports. Here
 // clients can choose any port, but the name must match exactly. Check raw
 // names so URL normalization cannot turn an alias into a loopback address.
-const extraHosts = (process.env.ALLOWED_HOSTS || '').toLowerCase().split(',').map(s => s.trim()).filter(Boolean);
+const extraHosts = (process.env.ALLOWED_HOSTS || '').toLowerCase().split(',').map(s => s.trim()).filter(Boolean)
+  .map(name => (isIPv6(name) ? `[${name}]` : name)); // Host and Origin headers put IPv6 in brackets
 const allowedHosts = new Set(['localhost', '127.0.0.1', '[::1]', ...extraHosts]);
 const restrictHost = !AUTH_TOKEN || extraHosts.length > 0;
 
